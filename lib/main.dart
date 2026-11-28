@@ -3,6 +3,8 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'catalog.dart';
+import 'customer_api.dart';
+import 'customer_pages.dart';
 import 'theme/entreprenly_theme.dart';
 import 'widgets/brand_components.dart';
 
@@ -62,10 +64,12 @@ String _normalize(String text) {
 
 class MyApp extends StatelessWidget {
   /// [catalog] permite inyectar otro origen del catálogo (por ejemplo, en pruebas).
-  MyApp({super.key, CatalogRepository? catalog})
-    : catalog = catalog ?? HttpCatalogRepository(baseUrl: _apiBaseUrl);
+  MyApp({super.key, CatalogRepository? catalog, CustomerApi? customerApi})
+    : catalog = catalog ?? HttpCatalogRepository(baseUrl: _apiBaseUrl),
+      customerApi = customerApi ?? CustomerApi(baseUrl: _apiBaseUrl);
 
   final CatalogRepository catalog;
+  final CustomerApi customerApi;
 
   @override
   Widget build(BuildContext context) {
@@ -75,15 +79,16 @@ class MyApp extends StatelessWidget {
       theme: EntreprenlyTheme.light,
       darkTheme: EntreprenlyTheme.dark,
       themeMode: ThemeMode.system,
-      home: _Shop(catalog: catalog),
+      home: _Shop(catalog: catalog, customerApi: customerApi),
     );
   }
 }
 
 class _Shop extends StatefulWidget {
-  const _Shop({required this.catalog});
+  const _Shop({required this.catalog, required this.customerApi});
 
   final CatalogRepository catalog;
+  final CustomerApi customerApi;
 
   @override
   State<_Shop> createState() => _ShopState();
@@ -100,6 +105,9 @@ class _ShopState extends State<_Shop> {
   _CatalogStatus _status = _CatalogStatus.loading;
   String _error = '';
   _ShopScreen _screen = _ShopScreen.catalog;
+  String? _session;
+  String? _orderRequestId;
+  bool _sending = false;
 
   @override
   void initState() {
@@ -123,6 +131,7 @@ class _ShopState extends State<_Shop> {
         _status = _CatalogStatus.ready;
         // Ajusta el carrito al stock actualizado y quita lo que ya no existe.
         final byKey = {for (final p in products) p.key: p};
+        final previousCart = Map.of(_cart);
         _cart.removeWhere((key, _) => byKey[key]?.isAvailable != true);
         for (final entry in _cart.entries.toList()) {
           final product = byKey[entry.key]!;
@@ -131,6 +140,12 @@ class _ShopState extends State<_Shop> {
           }
         }
         _cart.removeWhere((_, quantity) => quantity <= 0);
+        if (previousCart.length != _cart.length ||
+            previousCart.entries.any(
+              (entry) => _cart[entry.key] != entry.value,
+            )) {
+          _orderRequestId = null;
+        }
       });
     } on CatalogException catch (error) {
       if (!mounted) return;
@@ -169,10 +184,12 @@ class _ShopState extends State<_Shop> {
   void _showCatalog() => _showScreen(_ShopScreen.catalog);
 
   void _changeQuantity(CatalogProduct product, int change) {
+    if (_sending) return;
     final quantity = (_cart[product.key] ?? 0) + change;
     if (quantity < 0 || !product.fits(quantity)) return;
 
     setState(() {
+      _orderRequestId = null;
       if (quantity == 0) {
         _cart.remove(product.key);
       } else {
@@ -224,10 +241,19 @@ class _ShopState extends State<_Shop> {
               onPressed: () => Navigator.pop(context, _OrderAction.open),
               child: const Text('Abrir WhatsApp'),
             ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, _OrderAction.send),
+            child: const Text('Enviar pedido'),
+          ),
         ],
       ),
     );
     if (!mounted || action == null) return;
+
+    if (action == _OrderAction.send) {
+      await _submitOrder();
+      return;
+    }
 
     if (action == _OrderAction.copy) {
       await Clipboard.setData(ClipboardData(text: message));
@@ -252,9 +278,59 @@ class _ShopState extends State<_Shop> {
     if (!mounted) return;
     setState(() {
       _cart.clear();
+      _orderRequestId = null;
       _screen = _ShopScreen.catalog;
     });
     _notify('Pedido enviado a WhatsApp. Tu carrito quedó vacío.');
+  }
+
+  Future<String?> _signIn() async {
+    final token = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => CustomerAccountPage(api: widget.customerApi),
+      ),
+    );
+    if (!mounted || token == null) return null;
+    setState(() => _session = token);
+    return token;
+  }
+
+  Future<void> _openOrders() async {
+    final token = _session ?? await _signIn();
+    if (!mounted || token == null) return;
+    await Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) =>
+            CustomerOrdersPage(api: widget.customerApi, token: token),
+      ),
+    );
+  }
+
+  Future<void> _submitOrder() async {
+    if (_sending) return;
+    final token = _session ?? await _signIn();
+    if (!mounted || token == null || _cart.isEmpty || _sending) return;
+    setState(() => _sending = true);
+    try {
+      final order = await widget.customerApi.submit(
+        token,
+        _orderRequestId ??= newOrderRequestId(),
+        _cartItems,
+      );
+      if (!mounted) return;
+      setState(() {
+        _cart.clear();
+        _orderRequestId = null;
+      });
+      _notify('Pedido ${order.number} enviado.');
+      await _openOrders();
+    } on CustomerApiException catch (error) {
+      _notify(error.message);
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
   }
 
   void _notify(String message) {
@@ -277,6 +353,48 @@ class _ShopState extends State<_Shop> {
       child: Scaffold(
         appBar: AppBar(
           title: Text(_screen.label),
+          actions: [
+            PopupMenuButton<_CustomerMenu>(
+              tooltip: 'Cuenta y pedidos',
+              icon: const Icon(Icons.account_circle_outlined),
+              enabled: !_sending,
+              onSelected: (action) {
+                switch (action) {
+                  case _CustomerMenu.orders:
+                    _openOrders();
+                  case _CustomerMenu.terms:
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute<void>(
+                        builder: (_) => const CustomerTermsPage(),
+                      ),
+                    );
+                  case _CustomerMenu.account:
+                    if (_session == null) {
+                      _signIn();
+                    } else {
+                      setState(() => _session = null);
+                    }
+                }
+              },
+              itemBuilder: (_) => [
+                PopupMenuItem(
+                  value: _CustomerMenu.account,
+                  child: Text(
+                    _session == null ? 'Iniciar sesión' : 'Cerrar sesión',
+                  ),
+                ),
+                const PopupMenuItem(
+                  value: _CustomerMenu.orders,
+                  child: Text('Mis pedidos'),
+                ),
+                const PopupMenuItem(
+                  value: _CustomerMenu.terms,
+                  child: Text(termsTitle),
+                ),
+              ],
+            ),
+          ],
           // Keep the 64px toolbar at normal scale and allow large text to grow.
           toolbarHeight:
               BrandMetrics.toolbarHeight +
@@ -366,9 +484,7 @@ class _ShopState extends State<_Shop> {
                     ),
                   ),
                   const SizedBox(height: 8),
-                  const Text(
-                    'Arma tu pedido y consulta con la tienda por WhatsApp.',
-                  ),
+                  const Text('Arma tu carrito y envía tu pedido a la tienda.'),
                 ],
               ),
             ),
@@ -447,8 +563,11 @@ class _ShopState extends State<_Shop> {
         const Text('La tienda confirma la disponibilidad y el precio final.'),
         const SizedBox(height: 16),
         FilledButton(
-          onPressed: _reviewOrder,
-          child: const Text('Revisar pedido', textAlign: TextAlign.center),
+          onPressed: _sending ? null : _reviewOrder,
+          child: Text(
+            _sending ? 'Enviando pedido…' : 'Revisar pedido',
+            textAlign: TextAlign.center,
+          ),
         ),
       ],
     );
@@ -763,4 +882,6 @@ class _ShopNavigation extends StatelessWidget {
   }
 }
 
-enum _OrderAction { copy, open }
+enum _OrderAction { copy, open, send }
+
+enum _CustomerMenu { account, orders, terms }
