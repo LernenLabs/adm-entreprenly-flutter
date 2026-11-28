@@ -1,6 +1,6 @@
 # Entreprenly Compras
 
-Versión inicial para el AV2. Los clientes finales pueden buscar productos de un minimarket de ejemplo, armar un carrito y preparar un mensaje para consultar el pedido por WhatsApp.
+Los clientes pueden consultar el catálogo de la tienda, armar un carrito, enviar un pedido y consultar su estado.
 
 Consulta el [roadmap del AV2](ROADMAP.md) para ver el alcance del 30 % y las siguientes entregas.
 
@@ -23,7 +23,7 @@ El catálogo se carga del inventario de la tienda con `GET /api/v1/public-catalo
 flutter run -d chrome --dart-define=API_BASE_URL=http://127.0.0.1:8092
 ```
 
-En el emulador de Android usa `http://10.0.2.2:8092`. La app muestra estados de carga, error con reintento y catálogo vacío; desliza hacia abajo para actualizar precios y stock.
+En el emulador de Android usa `http://10.0.2.2:8092` con una compilación debug. La app muestra estados de carga, error con reintento y catálogo vacío; desliza hacia abajo para actualizar precios y stock.
 
 ## Configurar el WhatsApp de la tienda
 
@@ -35,11 +35,13 @@ flutter run -d chrome --dart-define="STORE_NAME=Mi minimarket" --dart-define=STO
 
 Sin número configurado, el diálogo permite revisar y copiar el mensaje. Con un número válido, también permite abrir WhatsApp con el pedido prellenado. El cliente envía el mensaje desde el chat.
 
-## Alcance de la demo
+## Registro y pedidos
 
-- El catálogo, los precios, las fotos y el stock vienen del inventario de la tienda demo. El carrito se conserva durante la sesión y se ajusta al stock al actualizar.
-- El total es estimado. La tienda confirma disponibilidad y precio.
-- El mensaje con varios productos está pensado para revisión del comercio. La creación automática del pedido en el bot y su visualización en el dashboard Kotlin requieren una integración adicional.
+1. Abre **Cuenta y pedidos**, elige **Iniciar sesión** y luego **Registrarme**. Lee y acepta los términos antes de crear la cuenta. El mismo texto está disponible desde **Cuenta y pedidos**.
+2. Agrega productos al carrito, ajusta cantidades y toca **Revisar pedido** → **Enviar pedido**. El servidor revisa precios y stock. El carrito se conserva durante la sesión y se vacía cuando el servidor confirma el envío.
+3. Abre **Mis pedidos** para consultar los estados. Usa **Actualizar pedidos** para volver a consultar al servidor.
+
+Para probar el flujo completo, apunta `API_BASE_URL` a una instancia del backend que incluya los endpoints de cliente. Esa instancia debe tener una cuenta de comerciante con el mismo correo que `inventory.public-catalog.owner-email` y acceso a pedidos. El comercio abre el pedido en **Pedidos** del panel Kotlin y elige **Confirmar** o **Cancelar pedido**. La confirmación de una solicitud de la app no registra un cobro.
 
 ## Verificación
 

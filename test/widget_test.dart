@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:entreprenly_compras/catalog.dart';
+import 'package:entreprenly_compras/customer_api.dart';
 import 'package:entreprenly_compras/main.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
@@ -17,6 +18,124 @@ void main() {
     await font.load();
   });
 
+  testWidgets('Los términos del cliente se pueden leer desde el catálogo', (
+    tester,
+  ) async {
+    await _pumpShop(tester);
+    await tester.tap(find.byTooltip('Cuenta y pedidos'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Términos y condiciones'));
+    await tester.pumpAndSettle();
+    expect(find.text('Términos y condiciones'), findsOneWidget);
+    expect(find.text('Versión 1'), findsOneWidget);
+  });
+  testWidgets(
+    'El cliente se registra, reintenta un pedido y consulta el estado',
+    (tester) async {
+      final sends = <Map<String, dynamic>>[];
+      var status = 'PENDING';
+      String order() => jsonEncode({
+        'id': 81,
+        'orderNumber': 'APP-81',
+        'items': [
+          {'quantity': 1, 'productName': 'Arroz a granel'},
+          {'quantity': 1, 'productName': 'Leche evaporada'},
+        ],
+        'total': 9.0,
+        'status': status,
+        'createdAt': '2026-11-28T05:00:00Z',
+      });
+
+      final client = MockClient((request) async {
+        switch ((request.method, request.url.path)) {
+          case ('POST', '/api/v1/authentication/customer-sign-up'):
+            final body = jsonDecode(request.body) as Map<String, dynamic>;
+            expect(body['termsVersion'], '1');
+            return http.Response('{}', 201);
+          case ('POST', '/api/v1/authentication/customer-sign-in'):
+            expect(jsonDecode(request.body)['email'], 'buyer@example.com');
+            return http.Response('{"token":"customer-token"}', 200);
+          case ('POST', '/api/v1/customer-orders'):
+            expect(request.headers['Authorization'], 'Bearer customer-token');
+            sends.add(jsonDecode(request.body) as Map<String, dynamic>);
+            return sends.length == 1
+                ? http.Response('{}', 503)
+                : http.Response(order(), 201);
+          case ('GET', '/api/v1/customer-orders'):
+            expect(request.headers['Authorization'], 'Bearer customer-token');
+            return http.Response('[${order()}]', 200);
+          default:
+            throw StateError('Solicitud inesperada ${request.url}');
+        }
+      });
+      addTearDown(client.close);
+      await tester.pumpWidget(
+        MyApp(
+          catalog: _FakeCatalog(_sampleProducts),
+          customerApi: CustomerApi(
+            baseUrl: 'https://example.com',
+            client: client,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      Future<void> tap(Finder target) async {
+        await tester.ensureVisible(target);
+        expect(target.hitTestable(), findsOneWidget);
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+      }
+
+      final rice = find.byTooltip('Agregar Arroz a granel');
+      final milk = find.byTooltip('Agregar Leche evaporada');
+      await tap(rice);
+      await tester.scrollUntilVisible(milk, 150);
+      await tap(milk);
+      await tap(find.widgetWithText(TextButton, 'Carrito'));
+      final review = find.widgetWithText(FilledButton, 'Revisar pedido');
+      await tester.scrollUntilVisible(review, 150);
+      await tap(review);
+      await tap(find.widgetWithText(FilledButton, 'Enviar pedido'));
+      await tap(find.text('Registrarme'));
+      await tap(find.text('Leer términos y condiciones'));
+      expect(find.text('Versión 1'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byType(TextFormField).at(0),
+        'buyer@example.com',
+      );
+      await tester.enterText(find.byType(TextFormField).at(1), 'Shopper123!');
+      final register = find.widgetWithText(FilledButton, 'Crear cuenta');
+      expect(tester.widget<FilledButton>(register).onPressed, isNull);
+      await tap(find.text('Acepto los términos y condiciones'));
+      await tap(register);
+      expect(
+        find.text('Cuenta creada. Ya puedes iniciar sesión.'),
+        findsOneWidget,
+      );
+      await tap(find.widgetWithText(FilledButton, 'Iniciar sesión'));
+      expect(find.text('2 ítems'), findsOneWidget);
+      expect(sends, hasLength(1));
+      expect(sends.single['items'], hasLength(2));
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(review, 150);
+
+      await tap(review);
+      await tap(find.widgetWithText(FilledButton, 'Enviar pedido'));
+      expect(sends, hasLength(2));
+      expect(sends.first['requestId'], sends.last['requestId']);
+      expect(find.text('Pendiente de confirmación'), findsOneWidget);
+      status = 'CONFIRMED';
+      await tap(find.byTooltip('Actualizar pedidos'));
+      expect(find.text('Confirmado'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.text('Tu carrito está vacío'), findsOneWidget);
+    },
+  );
   for (final brightness in Brightness.values) {
     testWidgets(
       'Navegación y pedido al 200 % en 320 × 640, ${brightness.name}',
